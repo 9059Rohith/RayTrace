@@ -30,9 +30,12 @@ Get started in the cloud (preview):
 
 Cloud sandboxes:
   raytrace auth login|status|logout         your RayTrace sign-in
-  raytrace sandbox create [--name <name>] [--size small|medium|large] [--env-profile <name>]
+  raytrace sandbox create [--name <name>] [--size small|medium|large] [--from-master <name>] [--env-profile <name>]
                                             upload this Git repository to a new sandbox
-                                            (up to 200 MiB, 25 MiB a file, 20,000 files; default: small)
+                                            (up to 200 MiB, 25 MiB a file, 20,000 files; default: small;
+                                            or --master --name <name> for an org master sandbox)
+  raytrace sandbox masters | publish <master> | delete-master <master> [--yes]
+                                            list, publish, or delete org master sandboxes (/opt/env)
   raytrace sandbox env-profile [id] [<name> | --detach]
                                             view, attach, or detach a cloud sandbox's env profile
   raytrace env-profile list | create <name> | delete <id-or-name>
@@ -239,6 +242,12 @@ if (command === 'sandbox') {
       remove: { type: 'string', multiple: true },
       'env-profile': { type: 'string' },
       detach: { type: 'boolean' },
+      master: { type: 'boolean' },
+      'from-master': { type: 'string' },
+      'default-env-profile': { type: 'string' },
+      description: { type: 'string' },
+      empty: { type: 'boolean' },
+      'no-wait': { type: 'boolean' },
     } });
   } catch (error) { console.error(`${error.message}\n\nRun \`raytrace help\` for usage.`); process.exit(2); }
   const [sub, id, extraArg] = parsed.positionals;
@@ -256,6 +265,9 @@ if (command === 'sandbox') {
     files: () => sandbox.files(id, parsed.values),
     repos: () => sandbox.repos(id, parsed.values),
     'env-profile': () => sandbox.envProfile(id, extraArg, parsed.values),
+    masters: async () => (await import('../src/master.mjs')).listMasters(),
+    publish: async () => (await import('../src/master.mjs')).publishMaster(id, parsed.values),
+    'delete-master': async () => (await import('../src/master.mjs')).deleteMaster(id, parsed.values),
   };
   const action = actions[sub];
   if (!sub) { console.error(SANDBOX_HELP); process.exit(2); }
