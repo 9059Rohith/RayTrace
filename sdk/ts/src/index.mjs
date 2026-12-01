@@ -15,6 +15,38 @@ function makeRequestId() {
 }
 
 /** The GitHub repositories a sandbox's git may open (through its relay, with the org's GitHub App). */
+const MODEL_POLICIES = ['pinned', 'catalog'];
+// The ids the control plane passes to sandbox hosts (worker/cloud_host/host.py MANAGED_MODEL_RE).
+const MODEL_ID = /^[A-Za-z0-9._:/-]{1,100}$/;
+
+/** The /v1 model fields of a create, branch or PATCH .../model request. `model`: a catalog id
+ * (models.list()), or null (allowNull: back to your own sign-in). `maxModelSpendUsd`: dollars
+ * above 0, or null for no cap. undefined leaves a field out. */
+function modelFields({ model, modelPolicy, maxModelSpendUsd } = {}, { allowNull }) {
+  const out = {};
+  if (model !== undefined) {
+    if (model === null && !allowNull) throw new Error('model: null only applies to a branch or setModel; leave it out for your own sign-in');
+    if (model !== null && (typeof model !== 'string' || !MODEL_ID.test(model))) {
+      throw new Error(`Invalid model ${JSON.stringify(model)}: use an id from models.list()`);
+    }
+    out.model = model;
+  }
+  if (modelPolicy !== undefined) {
+    if (!MODEL_POLICIES.includes(modelPolicy)) throw new Error(`modelPolicy must be one of ${MODEL_POLICIES.join(', ')}`);
+    out.model_policy = modelPolicy;
+  }
+  if (maxModelSpendUsd !== undefined) {
+    if (maxModelSpendUsd !== null && !(typeof maxModelSpendUsd === 'number' && Number.isFinite(maxModelSpendUsd) && maxModelSpendUsd > 0)) {
+      throw new Error('maxModelSpendUsd must be a dollar amount above 0, or null for no cap');
+    }
+    out.max_model_spend_usd = maxModelSpendUsd;
+  }
+  if (out.model === null && Object.keys(out).length > 1) {
+    throw new Error('model: null runs on your own sign-in: drop modelPolicy and maxModelSpendUsd');
+  }
+  return out;
+}
+
 class SandboxRepos {
   constructor(client, id) {
     this._client = client;
@@ -171,20 +203,44 @@ export class Sandbox {
     return data;
   }
 
-  async branch({ name = undefined, size = undefined, inheritWorkspace = true, inheritEnv = undefined, inheritGit = 'none', inheritEnvProfile = false, inheritAuth = undefined, envProfile = undefined, parentTurnId = undefined } = {}) {
-    const body = {
-      ...(name ? { name } : {}),
-      ...(size ? { size } : {}),
-      inherit_workspace: inheritWorkspace,
-      ...(inheritEnv !== undefined ? { inherit_env: Boolean(inheritEnv) } : {}),
-      inherit_git: inheritGit,
-      inherit_env_profile: inheritEnvProfile,
-      ...(inheritAuth !== undefined ? { inherit_auth: Boolean(inheritAuth) } : {}),
-      ...(envProfile ? { env_profile: envProfile } : {}),
-      ...(parentTurnId ? { parent_turn_id: parentTurnId } : {}),
-    };
-    const { data } = await this._client.request('POST', `/v1/sandboxes/${encodeURIComponent(this.id)}/branch`, { body });
-    return new Sandbox(this._client, data);
+  /** A child of this sandbox. It keeps this sandbox's model and policy unless `model` names
+   * another (null: your own sign-in), with a fresh cap of its own. */
+  async branch(options = {}) {
+    return new SandboxesResource(this._client).branch(this.id, options);
+  }
+
+  /** The models this sandbox runs on: model_billing_mode, default_model, model_policy,
+   * max_model_spend_usd, model_spent_usd, model_blocked_reason. */
+  async getModel() {
+    const { data } = await this._client.request('GET', `/v1/sandboxes/${encodeURIComponent(this.id)}/model`);
+    const { id: _id, ...fields } = data || {};
+    this.info = { ...this.info, ...fields };
+    return data;
+  }
+
+  /** Change the sandbox's models: `model` (null: your own sign-in), `modelPolicy`,
+   * `maxModelSpendUsd` (null: no cap). The response's `note` says when it applies. */
+  async setModel({ model, modelPolicy, maxModelSpendUsd } = {}) {
+    const body = modelFields({ model, modelPolicy, maxModelSpendUsd }, { allowNull: true });
+    if (!Object.keys(body).length) throw new Error('Nothing to change: pass model, modelPolicy or maxModelSpendUsd');
+    const { data } = await this._client.request('PATCH', `/v1/sandboxes/${encodeURIComponent(this.id)}/model`, { body });
+    const { id: _id, note: _note, ...fields } = data || {};
+    this.info = { ...this.info, ...fields };
+    return data;
+  }
+
+  /** A new model token for the sandbox; the old one is refused at once. */
+  async rotateModelToken() {
+    const { data } = await this._client.request('POST', `/v1/sandboxes/${encodeURIComponent(this.id)}/model-token/rotate`);
+    return data;
+  }
+
+  /** Compute and model spend, spend by model, cap use, and the branch tree with each branch's
+   * model, spend and latest test result. With `requestIds`: just those model calls. */
+  async usage({ requestIds = undefined } = {}) {
+    const query = requestIds?.length ? `?request_ids=${requestIds.map(encodeURIComponent).join(',')}` : '';
+    const { data } = await this._client.request('GET', `/v1/sandboxes/${encodeURIComponent(this.id)}/usage${query}`);
+    return data;
   }
 }
 
@@ -226,7 +282,9 @@ class SandboxesResource {
     throw new RayTraceError(`Sandbox not found: ${id}`, { status: 404 });
   }
 
-  async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, master = undefined, envProfile = undefined, idempotencyKey = undefined } = {}) {
+  async create({ name = undefined, size = 'small', archive = undefined, files = undefined, dir = undefined, repo = undefined, ref = undefined, connect = false, master = undefined, envProfile = undefined, idempotencyKey = undefined, model = undefined, modelPolicy = undefined, maxModelSpendUsd = undefined } = {}) {
+    if (model == null && (modelPolicy !== undefined || maxModelSpendUsd !== undefined)) throw new Error('modelPolicy and maxModelSpendUsd need model');
+    const models = modelFields({ model, modelPolicy, maxModelSpendUsd }, { allowNull: false });
     if (connect) {
       // Checked before anything is uploaded: connectScript throws on a ref it would not run.
       if (!githubRepo(repo)) throw new Error('connect needs repo: a GitHub repository, as owner/name');
@@ -249,9 +307,9 @@ class SandboxesResource {
     let headers = {};
     let body;
     if (!payload) {
-      body = { name: cleanName, size, ...(master ? { master } : {}), ...(envProfile ? { env_profile: envProfile } : {}) };
+      body = { name: cleanName, size, ...(master ? { master } : {}), ...(envProfile ? { env_profile: envProfile } : {}), ...models };
     } else if (envProfile || master) {
-      const mp = buildMultipartSandboxBody({ name: cleanName, size, ...(master ? { master } : {}), ...(envProfile ? { env_profile: envProfile } : {}) }, payload);
+      const mp = buildMultipartSandboxBody({ name: cleanName, size, ...(master ? { master } : {}), ...(envProfile ? { env_profile: envProfile } : {}), ...models }, payload);
       headers = { 'Content-Type': mp.contentType };
       body = mp.body;
     } else {
@@ -259,6 +317,9 @@ class SandboxesResource {
         'Content-Type': 'application/gzip',
         'X-RayTrace-Name': cleanName,
         'X-RayTrace-Size': size,
+        ...(models.model ? { 'X-RayTrace-Model': models.model } : {}),
+        ...(models.model_policy ? { 'X-RayTrace-Model-Policy': models.model_policy } : {}),
+        ...('max_model_spend_usd' in models ? { 'X-RayTrace-Max-Model-Spend': models.max_model_spend_usd === null ? 'none' : String(models.max_model_spend_usd) } : {}),
       };
       body = payload;
     }
@@ -279,6 +340,7 @@ class SandboxesResource {
   }
 
   async branch(parentId, options = {}) {
+    const models = modelFields(options, { allowNull: true });
     const body = {
       ...(options.name ? { name: options.name } : {}),
       ...(options.size ? { size: options.size } : {}),
@@ -289,6 +351,7 @@ class SandboxesResource {
       ...(options.inheritAuth !== undefined ? { inherit_auth: Boolean(options.inheritAuth) } : {}),
       ...(options.envProfile ? { env_profile: options.envProfile } : {}),
       ...(options.parentTurnId ? { parent_turn_id: options.parentTurnId } : {}),
+      ...models,
     };
     const { data } = await this._client.request('POST', `/v1/sandboxes/${encodeURIComponent(parentId)}/branch`, { body });
     return new Sandbox(this._client, data);
@@ -303,6 +366,27 @@ class UsageResource {
   async get({ days = 30 } = {}) {
     const { data } = await this._client.request('GET', `/v1/usage?days=${encodeURIComponent(days)}`);
     return data;
+  }
+
+  /** Compute and model spend from the one balance: total_usd, compute, models, daily,
+   * by_sandbox, paid_vs_matched (and the wallet for an org admin). */
+  async summary({ days = 30, scope = undefined } = {}) {
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error('days must be a whole number from 1 to 90');
+    if (scope !== undefined && !['team', 'me'].includes(scope)) throw new Error("scope must be 'team' or 'me'");
+    const { data } = await this._client.request('GET', `/v1/usage?days=${days}${scope ? `&scope=${scope}` : ''}`);
+    return data;
+  }
+}
+
+class ModelsResource {
+  constructor(client) {
+    this._client = client;
+  }
+
+  /** RayTrace's enabled models at billed prices (10% fee included). */
+  async list() {
+    const { data } = await this._client.request('GET', '/v1/models');
+    return data?.models || [];
   }
 }
 
@@ -439,6 +523,7 @@ export class RayTrace {
     this.client = new RayTraceClient(options);
     this.sandboxes = new SandboxesResource(this.client);
     this.usage = new UsageResource(this.client);
+    this.models = new ModelsResource(this.client);
     this.apiKeys = new ApiKeysResource(this.client);
     this.envProfiles = new EnvProfilesResource(this.client);
     this.masters = new MastersResource(this.client);
