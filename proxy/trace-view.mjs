@@ -75,7 +75,7 @@ export function splitExchange(row, replayReason = () => undefined) {
   steps.push(event('model', `Exchange complete · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
   return steps;
 }
-export async function readTraces(db, { includeHistory = false, evidence = true, replayReason = () => undefined, turnId = null } = {}) {
+export async function readTraces(db, { includeHistory = false, evidence = true, replayReason = () => undefined, turnId = null, includeActivity = false } = {}) {
   let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory })).map(omitToolChunkIds);
   const truncated=Boolean(turnId && rows.length>2000);
   if(turnId) rows=rows.slice(0,2000);
@@ -401,6 +401,7 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         network: [...new Set((activityFacts.get(origin.call_id) ?? [])
           .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
           .map((fact) => String(fact.subject)))],
+        ...(includeActivity ? { activity: activityFacts.get(origin.call_id) ?? [] } : {}),
       };
     });
   }
