@@ -459,3 +459,34 @@ test('raytrace report counts and lists file policy violations', () => {
   assert.match(body, /⚠ warn <code>\/workspace\/\.env<\/code>/);
 });
 
+test('** rules match paths outside the workspace when outside_workspace is allowed', () => {
+  const defaultPolicy = parseFilePolicy('outside_workspace: allow\n');
+  const envOutside = evaluateFileAccess(defaultPolicy, '/home/node/.env', {
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  assert.equal(envOutside.action, 'warn');
+  assert.equal(envOutside.rule, '**/.env*');
+  assert.equal(envOutside.source, 'default');
+
+  const customDeny = parseFilePolicy('outside_workspace: allow\nrules:\n  - pattern: "**/id_rsa"\n    action: deny\n');
+  const keyOutside = evaluateFileAccess(customDeny, '/opt/keys/id_rsa', {
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  assert.equal(keyOutside.action, 'deny');
+  assert.equal(keyOutside.rule, '**/id_rsa');
+
+  const bareGlobAllow = parseFilePolicy('outside_workspace: warn\nrules:\n  - pattern: "**"\n    action: allow\n');
+  const sshOutside = evaluateFileAccess(bareGlobAllow, '/home/node/.ssh/id_rsa', {
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  assert.equal(sshOutside.action, 'deny');
+  assert.equal(sshOutside.rule, '~/.ssh/**');
+  assert.equal(
+    evaluateFileAccess(bareGlobAllow, '/tmp/other.txt', { workspaceRoot: '/workspace', homeDir: '/home/node' }).action,
+    'warn',
+  );
+});
+
