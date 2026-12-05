@@ -347,3 +347,11 @@ test('a negation or condition in an earlier clause does not hide a later claim',
   assert.deepEqual(kinds('I could not verify, and could not confirm, that the build succeeded.'), []);
   assert.deepEqual(kinds('I ran it, but I could not verify that the build succeeded.'), []);
 });
+
+test('extracts install claims that name a version specifier or extras', () => {
+  const names = (text) => extractBuildInstallClaims(text).map((c) => c.package_name);
+  assert.deepEqual(names('I installed `pandas==2.0`.'), ['pandas']);
+  assert.deepEqual(names('Successfully installed requests>=2.31 for the client.'), ['requests']);
+  assert.deepEqual(names("I've installed `uvicorn[standard]`."), ['uvicorn']);
+  assert.deepEqual(names('Package `numpy~=1.26` was installed.'), ['numpy']);
+});
