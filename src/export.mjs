@@ -5,6 +5,7 @@ import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
+import { claimWarnings } from './claim-warnings.mjs';
 import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 
 const VERSION = '1.0.0';
@@ -65,6 +66,8 @@ export function formatTraceJson(trace) {
         };
       }),
       evidence: trace.evidence ?? [],
+      claim_flags: trace.claimFlags ?? [],
+      file_claims: (trace.events ?? []).flatMap((event) => (event.fileClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
       call_verifications: trace.callVerifications ?? [],
     },
   };
@@ -112,6 +115,12 @@ export function formatTraceMarkdown(trace) {
     lines.push('');
   }
 
+  const warnings = claimWarnings(trace);
+  if (warnings.length) {
+    lines.push('## Claims that didn\'t check out', '');
+    for (const warning of warnings) lines.push(`- ${escapeHtml(warning.summary).replace(/[\\`*_\[\]]/g, '\\$&')}`);
+    lines.push('');
+  }
   lines.push('## Timeline & Tool Calls');
   lines.push('');
 
